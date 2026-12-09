@@ -60,11 +60,39 @@ const diagramTools: ToolSet = {
 };
 
 function toErrorMessage(err: unknown): string {
+  let msg: string;
   if (err instanceof Error) {
-    const msg = err.message;
-    return msg.length > 300 ? `${msg.slice(0, 300)}…` : msg;
+    msg = err.message;
+  } else if (err && typeof err === 'object') {
+    const rec = err as { message?: unknown; error?: { message?: unknown } };
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      msg = rec.message;
+    } else if (typeof rec.error?.message === 'string' && rec.error.message.trim()) {
+      msg = rec.error.message;
+    } else {
+      try {
+        msg = JSON.stringify(err);
+      } catch {
+        msg = String(err);
+      }
+    }
+  } else {
+    msg = String(err);
   }
-  return String(err);
+  return msg.length > 300 ? `${msg.slice(0, 300)}…` : msg;
+}
+
+function getHttpStatusCode(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const rec = err as { statusCode?: unknown; lastError?: unknown };
+  if (typeof rec.statusCode === 'number') return rec.statusCode;
+  if (rec.lastError) return getHttpStatusCode(rec.lastError);
+  return undefined;
+}
+
+function isNonToolProviderError(err: unknown): boolean {
+  const status = getHttpStatusCode(err);
+  return status === 401 || status === 403 || status === 404 || status === 429;
 }
 
 /** Public config so the client can render the online/offline status badge. */
@@ -102,8 +130,10 @@ export async function POST(req: NextRequest) {
   const parsed = aiChatSchema.safeParse(body);
 
   if (!parsed.success) {
+    const details = parsed.error.flatten().fieldErrors;
+    console.warn('[ai/generate] invalid request body:', details);
     return NextResponse.json(
-      { error: 'Invalid request body', details: parsed.error.flatten().fieldErrors },
+      { error: 'Invalid request body', details },
       { status: 400 }
     );
   }
@@ -144,24 +174,45 @@ export async function POST(req: NextRequest) {
         }
       };
 
-      let sentChunks = 0;
+      let emittedMeaningfulText = false;
+      let lastStreamError: unknown = null;
 
       const emitResult = async (result: Awaited<ReturnType<typeof streamText>>, withTools: boolean) => {
         for await (const delta of result.textStream) {
-          sentChunks++;
+          if (delta.trim().length > 0) emittedMeaningfulText = true;
           send({ type: 'text', text: delta });
         }
 
-        const finalText = await result.text;
+        const [finalText, steps, finishReason] = await Promise.all([
+          result.text,
+          result.steps,
+          result.finishReason,
+        ]);
 
         let dsl: string | undefined;
         if (withTools) {
-          const steps = await result.steps;
           dsl = findDiagramDslInSteps(steps);
         }
         if (!dsl) dsl = extractDslFromText(finalText);
 
+        if (!finalText.trim() && !dsl) {
+          const toolNames = steps.flatMap((s) => s.toolCalls.map((t) => t.toolName));
+          console.warn('[ai/generate] empty output from model:', {
+            withTools,
+            finishReason,
+            stepsCount: steps.length,
+            toolNames,
+          });
+          throw new Error('The AI model returned an empty response. Please try again.');
+        }
+
         if (dsl) {
+          if (!finalText.trim()) {
+            send({
+              type: 'text',
+              text: canvasDsl?.trim() ? 'Updated the diagram.' : 'Generated the diagram.',
+            });
+          }
           const validation = validateDslSource(dsl);
           send({
             type: 'dsl',
@@ -177,38 +228,52 @@ export async function POST(req: NextRequest) {
 
       try {
         // Attempt 1: agentic tool calling. If the model/provider rejects tools
-        // before producing any output, retry once without tools and rely on a
-        // fenced DSL code block in the response instead.
+        // or returns empty before producing output, retry once without tools and
+        // rely on a fenced DSL code block in the response instead.
         try {
+          lastStreamError = null;
+          emittedMeaningfulText = false;
           const result = await streamText({
             model: getAiModel(),
             instructions: system,
             messages: modelMessages,
             tools: diagramTools,
+            maxOutputTokens: 4096,
             stopWhen: isStepCount(MAX_TOOL_STEPS),
             abortSignal: req.signal,
+            onError: ({ error }) => {
+              lastStreamError = error;
+            },
           });
           await emitResult(result, true);
           return;
         } catch (err) {
+          const rootErr = lastStreamError ?? err;
           // User clicked Stop — propagate without the no-tools retry.
-          if (req.signal.aborted || cancelled) throw err;
-          if (sentChunks > 0) throw err;
+          if (req.signal.aborted || cancelled) throw rootErr;
+          if (emittedMeaningfulText) throw rootErr;
+          if (isNonToolProviderError(rootErr)) throw rootErr;
         }
 
+        lastStreamError = null;
         const result = await streamText({
           model: getAiModel(),
-          instructions: system,
+          instructions: buildAgentSystemPrompt({ canvasDsl, withTools: false }),
           messages: modelMessages,
+          maxOutputTokens: 4096,
           abortSignal: req.signal,
+          onError: ({ error }) => {
+            lastStreamError = error;
+          },
         });
         await emitResult(result, false);
       } catch (err) {
+        const rootErr = lastStreamError ?? err;
         // An intentional Stop is not a failure — don't log an error trace.
         if (!req.signal.aborted && !cancelled) {
-          console.error('[ai/generate] generation failed:', err);
+          console.error('[ai/generate] generation failed:', rootErr);
         }
-        send({ type: 'error', message: toErrorMessage(err) });
+        send({ type: 'error', message: toErrorMessage(rootErr) });
         send({ type: 'done' });
       } finally {
         if (!cancelled) controller.close();

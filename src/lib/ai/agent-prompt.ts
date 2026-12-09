@@ -77,19 +77,34 @@ export const AGENT_BEHAVIOR_RULES = `## Behavior rules
 - updateDiagram: precisely edit the diagram currently on the canvas, keeping existing node names, labels, attributes, and edges intact unless requested to modify.
 - Always include rich icons, clean color-coding by architecture tier, and descriptive edge labels.`;
 
+/** Direct-output behavior rules used when tool calling is unavailable/fallback. */
+export const AGENT_TEXT_ONLY_RULES = `## Behavior rules
+- Tools are disabled for this turn. Do NOT attempt to call any tool.
+- ALWAYS output the complete DSL inside a single fenced \`\`\`dsl code block — the entire diagram, never a partial snippet or a diff.
+- Always include rich icons, clean color-coding by architecture tier, and descriptive edge labels.`;
+
 /**
  * Builds the full system prompt for a generation turn, embedding the current
  * canvas DSL so the model can make context-aware edits.
  */
-export function buildAgentSystemPrompt(options: { canvasDsl?: string }): string {
-  const { canvasDsl } = options;
+export function buildAgentSystemPrompt(options: {
+  canvasDsl?: string;
+  withTools?: boolean;
+}): string {
+  const { canvasDsl, withTools = true } = options;
   const hasCanvas = typeof canvasDsl === 'string' && canvasDsl.trim().length > 0;
 
-  const canvasSection = hasCanvas
-    ? `## Current diagram on the canvas\n\nThe canvas currently contains this diagram (DSL source). Use the updateDiagram tool to modify it, preserving every node, label, attribute, and edge the user did not ask to change:\n\n\`\`\`dsl\n${canvasDsl}\n\`\`\``
-    : '## Current canvas state\n\nThe canvas is currently empty. Use the generateDiagram tool to create a new diagram.';
+  const behaviorRules = withTools ? AGENT_BEHAVIOR_RULES : AGENT_TEXT_ONLY_RULES;
 
-  return [AI_AGENT_IDENTITY, DSL_GRAMMAR_DOC, AGENT_BEHAVIOR_RULES, canvasSection].join('\n\n');
+  const canvasSection = hasCanvas
+    ? withTools
+      ? `## Current diagram on the canvas\n\nThe canvas currently contains this diagram (DSL source). Use the updateDiagram tool to modify it, preserving every node, label, attribute, and edge the user did not ask to change:\n\n\`\`\`dsl\n${canvasDsl}\n\`\`\``
+      : `## Current diagram on the canvas\n\nThe canvas currently contains this diagram (DSL source). Output the complete updated diagram inside a \`\`\`dsl code block, preserving every node, label, attribute, and edge the user did not ask to change:\n\n\`\`\`dsl\n${canvasDsl}\n\`\`\``
+    : withTools
+      ? '## Current canvas state\n\nThe canvas is currently empty. Use the generateDiagram tool to create a new diagram.'
+      : '## Current canvas state\n\nThe canvas is currently empty. Output the complete new diagram inside a ```dsl code block.';
+
+  return [AI_AGENT_IDENTITY, DSL_GRAMMAR_DOC, behaviorRules, canvasSection].join('\n\n');
 }
 
 /**

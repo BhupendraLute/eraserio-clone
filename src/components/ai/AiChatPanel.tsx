@@ -523,15 +523,17 @@ export function AiChatPanel() {
               </div>
 
               <div className={`max-w-[85%] space-y-1 ${isUser ? 'items-end text-right' : 'items-start'}`}>
-                <div
-                  className={`rounded-2xl px-3.5 py-2.5 text-[11px] leading-relaxed shadow-sm ${
-                    isUser
-                      ? 'bg-blue-600 text-white rounded-tr-xs font-medium'
-                      : 'bg-card border border-border/80 text-foreground rounded-tl-xs'
-                  }`}
-                >
-                  <FormattedMarkdown content={m.content} />
-                </div>
+                {(isUser || m.content.trim().length > 0) && (
+                  <div
+                    className={`rounded-2xl px-3.5 py-2.5 text-[11px] leading-relaxed shadow-sm ${
+                      isUser
+                        ? 'bg-blue-600 text-white rounded-tr-xs font-medium'
+                        : 'bg-card border border-border/80 text-foreground rounded-tl-xs'
+                    }`}
+                  >
+                    <FormattedMarkdown content={m.content} />
+                  </div>
+                )}
 
                 {!isUser && m.dsl && (
                   <DiagramCodeCard
