@@ -131,4 +131,11 @@ describe('buildAgentSystemPrompt', () => {
     expect(prompt).toContain(AI_AGENT_IDENTITY);
     expect(prompt).toContain(DSL_GRAMMAR_DOC);
   });
+
+  it('omits tool-call instructions when withTools is false', () => {
+    const prompt = buildAgentSystemPrompt({ canvasDsl: 'flowchart\nA > B', withTools: false });
+    expect(prompt).toContain('Tools are disabled');
+    expect(prompt).not.toContain('updateDiagram');
+    expect(prompt).not.toContain('generateDiagram');
+  });
 });

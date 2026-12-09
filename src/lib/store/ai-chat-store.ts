@@ -61,6 +61,34 @@ function createId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// Must stay <= MAX_AI_MESSAGE_LENGTH in src/lib/api-validation.ts.
+const MAX_HISTORY_MESSAGE_LENGTH = 16_000;
+
+function toValidHistoryMessages(
+  messages: AiChatMessage[]
+): Array<{ role: AiChatRole; content: string }> {
+  const result: Array<{ role: AiChatRole; content: string }> = [];
+  for (const m of messages) {
+    if (m.error) continue;
+    const trimmedContent = m.content.trim();
+    const rawContent =
+      trimmedContent.length > 0
+        ? trimmedContent
+        : m.dsl?.trim()
+          ? `Generated diagram:\n\`\`\`dsl\n${m.dsl.trim()}\n\`\`\``
+          : '';
+    if (!rawContent) continue;
+    result.push({
+      role: m.role,
+      content:
+        rawContent.length > MAX_HISTORY_MESSAGE_LENGTH
+          ? rawContent.slice(0, MAX_HISTORY_MESSAGE_LENGTH)
+          : rawContent,
+    });
+  }
+  return result;
+}
+
 // Tracks the currently in-flight generation so stopGenerating() can abort it.
 let activeController: AbortController | null = null;
 
@@ -146,7 +174,7 @@ export const useAiChatStore = create<AiChatState>((set, get) => ({
 
     // Snapshot history BEFORE pushing the new user message, and read the
     // current canvas / whiteboard DSL so the model can make context-aware edits.
-    const history = get().messages.map((m) => ({ role: m.role, content: m.content }));
+    const history = toValidHistoryMessages(get().messages);
 
     const wbState = useWhiteboardStore.getState();
     let effectiveCanvasDsl = useDiagramStore.getState().source;
@@ -196,8 +224,18 @@ export const useAiChatStore = create<AiChatState>((set, get) => ({
       if (!res.ok || !res.body) {
         let message = `Request failed (${res.status})`;
         try {
-          const data = (await res.json()) as { error?: string };
-          if (data?.error) message = data.error;
+          const data = (await res.json()) as {
+            error?: string;
+            details?: Record<string, string[] | undefined>;
+          };
+          if (data?.error) {
+            const fieldSummary = data.details
+              ? Object.entries(data.details)
+                  .flatMap(([k, msgs]) => (msgs?.length ? [`${k}: ${msgs[0]}`] : []))
+                  .join('; ')
+              : '';
+            message = fieldSummary ? `${data.error} (${fieldSummary})` : data.error;
+          }
         } catch {
           // keep the generic message
         }

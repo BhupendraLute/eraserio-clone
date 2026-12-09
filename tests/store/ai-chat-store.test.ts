@@ -198,6 +198,28 @@ describe('useAiChatStore.sendMessage — request payload', () => {
     expect(messages[0].content).toBe('message 6'); // 45 - 39 = index 6
     expect(messages.at(-1)).toEqual({ role: 'user', content: 'newest' });
   });
+
+  it('filters empty/error history messages, falls back to DSL, and clamps long messages', async () => {
+    fetchMock.mockResolvedValueOnce(ndjsonResponse(['{"type":"done"}']));
+    useAiChatStore.setState({
+      messages: [
+        { id: '1', role: 'user', content: 'create diagram' },
+        { id: '2', role: 'assistant', content: '', dsl: 'flowchart\nA > B' },
+        { id: '3', role: 'assistant', content: '   ' },
+        { id: '4', role: 'assistant', content: 'old error', error: true },
+        { id: '5', role: 'assistant', content: 'x'.repeat(20_000) },
+      ],
+    });
+
+    await useAiChatStore.getState().sendMessage('refine it');
+
+    const { messages } = sentRequestBody();
+    expect(messages).toHaveLength(4);
+    expect(messages[0]).toEqual({ role: 'user', content: 'create diagram' });
+    expect(messages[1].content).toContain('flowchart\nA > B');
+    expect(messages[2].content).toHaveLength(16_000);
+    expect(messages[3]).toEqual({ role: 'user', content: 'refine it' });
+  });
 });
 
 describe('useAiChatStore.sendMessage — error responses', () => {
@@ -238,6 +260,24 @@ describe('useAiChatStore.sendMessage — error responses', () => {
     await useAiChatStore.getState().sendMessage('hi');
 
     expect(useAiChatStore.getState().messages[1].content).toBe('Request failed (502)');
+  });
+
+  it('includes validation field details on 400 responses', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: 'Invalid request body',
+          details: { messages: ['Too big'] },
+        }),
+        { status: 400 }
+      )
+    );
+
+    await useAiChatStore.getState().sendMessage('hi');
+
+    expect(useAiChatStore.getState().messages[1].content).toBe(
+      'Invalid request body (messages: Too big)'
+    );
   });
 });
 
